@@ -18,11 +18,27 @@ interface Coordinates {
   y: number;
 }
 
+interface ClusterLabelHitArea {
+  label: string;
+  center: Coordinates;
+  targetZoom: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 const BREADCRUMB_HINTS: Record<ZoomLevel, string> = {
   big: "大分類クラスタを俯瞰中",
   mid: "中分類クラスタを探索中",
   small: "小分類クラスタを探索中",
   recipe: "ピンをクリックしてレシピ詳細を表示できます",
+};
+
+const DETAIL_ZOOM_THRESHOLD: Record<Exclude<ZoomLevel, "recipe">, number> = {
+  big: 0.65,
+  mid: 1.1,
+  small: 1.8,
 };
 
 export function useRecipeMap() {
@@ -60,6 +76,7 @@ export function useRecipeMap() {
     viewX: 0,
     viewY: 0,
   };
+  const clusterLabelHitAreas: ClusterLabelHitArea[] = [];
 
   const zoomLevel = computed<ZoomLevel>(() => {
     if (zoom.value < 0.65) {
@@ -350,6 +367,7 @@ export function useRecipeMap() {
     label: string,
     alpha = 0.18,
     fontSize = 28,
+    targetZoom = DETAIL_ZOOM_THRESHOLD.small,
   ): void {
     if (!ctx) {
       return;
@@ -384,23 +402,62 @@ export function useRecipeMap() {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(label, point.x, point.y);
+
+    const labelWidth = ctx.measureText(label).width;
+    const paddingX = Math.max(6, fontSize * 0.24);
+    const paddingY = Math.max(5, fontSize * 0.26);
+
+    clusterLabelHitAreas.push({
+      label,
+      center,
+      targetZoom,
+      left: point.x - labelWidth / 2 - paddingX,
+      right: point.x + labelWidth / 2 + paddingX,
+      top: point.y - fontSize / 2 - paddingY,
+      bottom: point.y + fontSize / 2 + paddingY,
+    });
   }
 
   function drawLabels(): void {
+    clusterLabelHitAreas.length = 0;
     const level = zoomLevel.value;
 
     if (level === "big") {
       for (const big of bigClusters) {
-        drawClusterArea(big.center, big.radius, big.color, big.name, 0.15, 34);
+        drawClusterArea(
+          big.center,
+          big.radius,
+          big.color,
+          big.name,
+          0.15,
+          34,
+          DETAIL_ZOOM_THRESHOLD.big,
+        );
       }
       return;
     }
 
     if (level === "mid") {
       for (const big of bigClusters) {
-        drawClusterArea(big.center, big.radius, big.color, big.name, 0.08, 26);
+        drawClusterArea(
+          big.center,
+          big.radius,
+          big.color,
+          big.name,
+          0.08,
+          26,
+          DETAIL_ZOOM_THRESHOLD.big,
+        );
         for (const mid of big.mids) {
-          drawClusterArea(mid.center, mid.radius, big.color, mid.name, 0.18, 18);
+          drawClusterArea(
+            mid.center,
+            mid.radius,
+            big.color,
+            mid.name,
+            0.18,
+            18,
+            DETAIL_ZOOM_THRESHOLD.mid,
+          );
         }
       }
       return;
@@ -409,7 +466,15 @@ export function useRecipeMap() {
     for (const big of bigClusters) {
       drawClusterArea(big.center, big.radius, big.color, "", 0.05, 0);
       for (const mid of big.mids) {
-        drawClusterArea(mid.center, mid.radius, big.color, mid.name, 0.12, 16);
+        drawClusterArea(
+          mid.center,
+          mid.radius,
+          big.color,
+          mid.name,
+          0.12,
+          16,
+          DETAIL_ZOOM_THRESHOLD.mid,
+        );
       }
     }
 
@@ -440,8 +505,37 @@ export function useRecipeMap() {
         name,
         level === "small" ? 0.16 : 0.08,
         level === "small" ? 14 : 12,
+        DETAIL_ZOOM_THRESHOLD.small,
       );
     }
+  }
+
+  function findClusterLabelHitArea(clientX: number, clientY: number): ClusterLabelHitArea | null {
+    const point = getCanvasPoint(clientX, clientY);
+
+    for (let index = clusterLabelHitAreas.length - 1; index >= 0; index -= 1) {
+      const area = clusterLabelHitAreas[index];
+      if (!area) {
+        continue;
+      }
+
+      if (
+        point.x >= area.left &&
+        point.x <= area.right &&
+        point.y >= area.top &&
+        point.y <= area.bottom
+      ) {
+        return area;
+      }
+    }
+
+    return null;
+  }
+
+  function zoomToClusterLabel(area: ClusterLabelHitArea): void {
+    const targetZoom = Math.max(zoom.value, area.targetZoom);
+    animateTo(area.center.x, area.center.y, targetZoom);
+    showToast(`${area.label} を詳細表示`);
   }
 
   function getVisibleRecipes(): Recipe[] {
@@ -850,6 +944,12 @@ export function useRecipeMap() {
     dragState.active = false;
 
     if (!wasDrag) {
+      const clusterHitArea = findClusterLabelHitArea(event.clientX, event.clientY);
+      if (clusterHitArea) {
+        zoomToClusterLabel(clusterHitArea);
+        return;
+      }
+
       updateHover(event.clientX, event.clientY);
       if (hoveredId.value != null) {
         const recipe = recipeById.get(hoveredId.value);
