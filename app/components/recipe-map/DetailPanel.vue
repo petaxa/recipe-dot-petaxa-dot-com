@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import type { Recipe } from "~/types/recipe-map";
+import type { PositionedRecipe } from "~/types/recipe-map";
 
 const props = defineProps<{
-  recipe: Recipe | null;
+  recipe: PositionedRecipe | null;
 }>();
 
 const metaItems = computed(() => {
@@ -12,13 +12,18 @@ const metaItems = computed(() => {
     return [];
   }
 
-  return [
-    props.recipe.big,
-    props.recipe.mid.replace("近傍", ""),
-    props.recipe.role,
-    props.recipe.time,
-    props.recipe.difficulty,
-  ];
+  return [props.recipe.dominantAnchorLabel, props.recipe.time, props.recipe.difficulty];
+});
+
+const topSimilarities = computed(() => {
+  if (!props.recipe) {
+    return [];
+  }
+
+  return props.recipe.similarities.slice(0, 3).map((item) => ({
+    ...item,
+    percent: Math.round(item.score * 100),
+  }));
 });
 </script>
 
@@ -35,11 +40,28 @@ const metaItems = computed(() => {
 
     <p>{{ recipe.description }}</p>
 
+    <div class="sectionTitle">アンカー類似度</div>
+    <ul class="similarityList">
+      <li v-for="item in topSimilarities" :key="item.anchorId" class="similarityItem">
+        <span class="dot" :style="{ background: item.color }" />
+        <span>{{ item.anchorLabel }}</span>
+        <span class="score">{{ item.percent }}%</span>
+      </li>
+    </ul>
+
+    <div class="sectionTitle">材料</div>
     <ul>
       <li v-for="ingredient in recipe.ingredients" :key="ingredient">
         {{ ingredient }}
       </li>
     </ul>
+
+    <div class="sectionTitle">手順</div>
+    <ol>
+      <li v-for="step in recipe.steps" :key="step">
+        {{ step }}
+      </li>
+    </ol>
   </div>
 </template>
 
@@ -48,6 +70,8 @@ const metaItems = computed(() => {
   top: 82px;
   right: 18px;
   width: 340px;
+  max-height: calc(100dvh - 110px);
+  overflow: auto;
   padding: 16px;
 }
 
@@ -93,6 +117,44 @@ ul {
 li {
   margin: 4px 0;
   font-size: 14px;
+}
+
+ol {
+  margin: 0;
+  padding-left: 18px;
+  color: #414141;
+}
+
+.sectionTitle {
+  margin: 12px 0 8px;
+  color: #535353;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.similarityList {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.similarityItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.score {
+  margin-left: auto;
+  color: #666;
+  font-size: 12px;
 }
 
 @media (max-width: 980px) {

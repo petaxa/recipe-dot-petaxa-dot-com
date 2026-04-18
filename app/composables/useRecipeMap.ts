@@ -1,24 +1,30 @@
 import { computed, ref, watch } from "vue";
 
-import {
-  WORLD,
-  bigClusters,
-  generateRecipes,
-  roleCategories,
-  roleColors,
-  tasteCategories,
-  tasteColors,
-} from "~/composables/useRecipeMapData";
-import type { BackTarget, CompassMode, LegendItem, Recipe } from "~/types/recipe-map";
+import { WORLD, anchorSets } from "~/composables/recipe-map/anchors";
+import { getAnchorSetCenter, positionRecipesByAnchors } from "~/composables/recipe-map/layout";
+import { recipes as recipeContents } from "~/composables/recipe-map/recipes";
+import type {
+  Anchor,
+  AnchorSet,
+  BackTarget,
+  LegendItem,
+  PositionedRecipe,
+} from "~/types/recipe-map";
 
-type ZoomLevel = "big" | "mid" | "small" | "recipe";
+type ZoomLevel = "overview" | "anchor" | "recipe";
 
 interface Coordinates {
   x: number;
   y: number;
 }
 
-interface ClusterLabelHitArea {
+interface AnchorSetOption {
+  id: string;
+  label: string;
+}
+
+interface AnchorLabelHitArea {
+  anchorId: string;
   label: string;
   center: Coordinates;
   targetZoom: number;
@@ -29,33 +35,44 @@ interface ClusterLabelHitArea {
 }
 
 const BREADCRUMB_HINTS: Record<ZoomLevel, string> = {
-  big: "大分類クラスタを俯瞰中",
-  mid: "中分類クラスタを探索中",
-  small: "小分類クラスタを探索中",
+  overview: "アンカーの全体像を俯瞰中",
+  anchor: "アンカー周辺を探索中",
   recipe: "ピンをクリックしてレシピ詳細を表示できます",
 };
 
-const DETAIL_ZOOM_THRESHOLD: Record<Exclude<ZoomLevel, "recipe">, number> = {
-  big: 0.65,
-  mid: 1.1,
-  small: 1.8,
+const DETAIL_ZOOM_THRESHOLD: Record<ZoomLevel, number> = {
+  overview: 1.05,
+  anchor: 1.7,
+  recipe: 2.25,
 };
 
-export function useRecipeMap() {
-  const recipes = generateRecipes();
-  const recipeById = new Map<number, Recipe>(recipes.map((recipe) => [recipe.id, recipe]));
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 3.8;
+const PIN_FADE_START_ZOOM = 0.99;
+const PIN_FADE_FULL_ZOOM = 1.56;
 
-  const viewX = ref(560);
-  const viewY = ref(730);
-  const zoom = ref(1.45);
+function pickDefaultAnchorSet(): AnchorSet | null {
+  return anchorSets[0] ?? null;
+}
+
+export function useRecipeMap() {
+  const defaultAnchorSet = pickDefaultAnchorSet();
+  const defaultCenter = defaultAnchorSet
+    ? getAnchorSetCenter(defaultAnchorSet)
+    : { x: WORLD.width / 2, y: WORLD.height / 2 };
+
+  const viewX = ref(defaultCenter.x);
+  const viewY = ref(defaultCenter.y);
+  const zoom = ref(1.15);
   const hoveredId = ref<number | null>(null);
   const selectedId = ref<number | null>(null);
   const searchText = ref("");
-  const compassMode = ref<CompassMode>("role");
+  const selectedAnchorSetId = ref(defaultAnchorSet?.id ?? "");
 
   const toastText = ref("");
   const toastVisible = ref(false);
   const backTarget = ref<BackTarget | null>(null);
+  const positionedRecipes = ref<PositionedRecipe[]>([]);
 
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let animationId: number | null = null;
@@ -76,19 +93,34 @@ export function useRecipeMap() {
     viewX: 0,
     viewY: 0,
   };
-  const clusterLabelHitAreas: ClusterLabelHitArea[] = [];
+
+  const anchorLabelHitAreas: AnchorLabelHitArea[] = [];
+
+  const selectedAnchorSet = computed<AnchorSet | null>(() => {
+    const found = anchorSets.find((anchorSet) => anchorSet.id === selectedAnchorSetId.value);
+    return found ?? defaultAnchorSet;
+  });
+
+  const anchorSetOptions = computed<AnchorSetOption[]>(() =>
+    anchorSets.map((anchorSet) => ({
+      id: anchorSet.id,
+      label: anchorSet.label,
+    })),
+  );
+
+  const recipeById = computed(() => {
+    return new Map<number, PositionedRecipe>(
+      positionedRecipes.value.map((recipe) => [recipe.id, recipe] as const),
+    );
+  });
 
   const zoomLevel = computed<ZoomLevel>(() => {
-    if (zoom.value < 0.65) {
-      return "big";
+    if (zoom.value < 0.9) {
+      return "overview";
     }
 
-    if (zoom.value < 1.1) {
-      return "mid";
-    }
-
-    if (zoom.value < 1.8) {
-      return "small";
+    if (zoom.value < 1.65) {
+      return "anchor";
     }
 
     return "recipe";
@@ -99,7 +131,7 @@ export function useRecipeMap() {
       return null;
     }
 
-    return recipeById.get(selectedId.value) ?? null;
+    return recipeById.value.get(selectedId.value) ?? null;
   });
 
   const breadcrumbsValue = computed(() => currentAreaLabel());
@@ -116,14 +148,29 @@ export function useRecipeMap() {
   const isBackDisabled = computed(() => backTarget.value == null);
 
   const legendItems = computed((): LegendItem[] => {
-    const categories = compassMode.value === "role" ? roleCategories : tasteCategories;
-    const colorMap = compassMode.value === "role" ? roleColors : tasteColors;
+    const anchorSet = selectedAnchorSet.value;
+    if (!anchorSet) {
+      return [];
+    }
 
-    return categories.map((label) => ({
-      label,
-      color: colorMap[label] ?? "#888",
+    return anchorSet.anchors.map((anchor) => ({
+      label: anchor.label,
+      color: anchor.color,
     }));
   });
+
+  function refreshLayout(): void {
+    const anchorSet = selectedAnchorSet.value;
+    if (!anchorSet) {
+      positionedRecipes.value = [];
+      return;
+    }
+
+    positionedRecipes.value = positionRecipesByAnchors(recipeContents, anchorSet, WORLD);
+    if (selectedId.value != null && !recipeById.value.has(selectedId.value)) {
+      selectedId.value = null;
+    }
+  }
 
   function mountCanvases(
     main: HTMLCanvasElement | null,
@@ -256,7 +303,7 @@ export function useRecipeMap() {
   }
 
   function clampView(): void {
-    zoom.value = Math.max(0.35, Math.min(3.8, zoom.value));
+    zoom.value = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom.value));
 
     const { x: width, y: height } = getMainCanvasSize();
     if (width === 0 || height === 0) {
@@ -270,45 +317,53 @@ export function useRecipeMap() {
     viewY.value = Math.max(halfH, Math.min(WORLD.height - halfH, viewY.value));
   }
 
+  function findNearestAnchor(x: number, y: number, anchors: Anchor[]): Anchor | null {
+    let nearest: Anchor | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+
+    for (const anchor of anchors) {
+      const distance = Math.hypot(x - anchor.center.x, y - anchor.center.y);
+      if (distance < nearestDistance) {
+        nearest = anchor;
+        nearestDistance = distance;
+      }
+    }
+
+    return nearest;
+  }
+
+  function findNearestRecipe(x: number, y: number): PositionedRecipe | null {
+    let nearest: PositionedRecipe | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+
+    for (const recipe of positionedRecipes.value) {
+      const distance = Math.hypot(x - recipe.x, y - recipe.y);
+      if (distance < nearestDistance) {
+        nearest = recipe;
+        nearestDistance = distance;
+      }
+    }
+
+    return nearest;
+  }
+
   function currentAreaLabel(): string {
-    const world = { x: viewX.value, y: viewY.value };
+    const anchorSet = selectedAnchorSet.value;
+    if (!anchorSet) {
+      return "アンカーセット未選択";
+    }
 
-    let bestBig: { name: string; distance: number } | null = null;
-    let bestMid: { name: string; distance: number } | null = null;
-    let bestRecipe: Recipe | null = null;
-    let bestRecipeDistance = Number.POSITIVE_INFINITY;
+    const nearestAnchor = findNearestAnchor(viewX.value, viewY.value, anchorSet.anchors);
+    const anchorLabel = nearestAnchor?.label ?? "アンカー未確定";
 
-    for (const big of bigClusters) {
-      const distance = Math.hypot(world.x - big.center.x, world.y - big.center.y);
-      if (!bestBig || distance < bestBig.distance) {
-        bestBig = { name: big.name, distance };
-      }
-
-      for (const mid of big.mids) {
-        const midDistance = Math.hypot(world.x - mid.center.x, world.y - mid.center.y);
-        if (!bestMid || midDistance < bestMid.distance) {
-          bestMid = { name: mid.name, distance: midDistance };
-        }
+    if (zoomLevel.value === "recipe") {
+      const nearestRecipe = findNearestRecipe(viewX.value, viewY.value);
+      if (nearestRecipe) {
+        return `${anchorSet.label} → ${anchorLabel} 近傍 → ${nearestRecipe.name}`;
       }
     }
 
-    for (const recipe of recipes) {
-      const distance = Math.hypot(world.x - recipe.x, world.y - recipe.y);
-      if (distance < bestRecipeDistance) {
-        bestRecipe = recipe;
-        bestRecipeDistance = distance;
-      }
-    }
-
-    const fallbackBig = bestBig?.name ?? "エリア未確定";
-    const fallbackMid = bestMid?.name ?? "サブエリア未確定";
-
-    if (zoomLevel.value === "recipe" || zoomLevel.value === "small") {
-      const small = bestRecipe?.small ?? "レシピ未確定";
-      return `${fallbackBig} → ${fallbackMid} → ${small}`;
-    }
-
-    return `${fallbackBig} → ${fallbackMid}`;
+    return `${anchorSet.label} → ${anchorLabel} 近傍`;
   }
 
   function hexToRgba(hex: string, alpha: number): string {
@@ -360,21 +415,19 @@ export function useRecipeMap() {
     }
   }
 
-  function drawClusterArea(
-    center: Coordinates,
-    radius: number,
-    color: string,
-    label: string,
-    alpha = 0.18,
-    fontSize = 28,
-    targetZoom = DETAIL_ZOOM_THRESHOLD.small,
+  function drawAnchorArea(
+    anchor: Anchor,
+    alpha: number,
+    fontSize: number,
+    targetZoom: number,
+    pushHitArea = true,
   ): void {
     if (!ctx) {
       return;
     }
 
-    const point = worldToScreen(center.x, center.y);
-    const scaledRadius = radius * zoom.value;
+    const point = worldToScreen(anchor.center.x, anchor.center.y);
+    const scaledRadius = anchor.radius * zoom.value;
 
     const gradient = ctx.createRadialGradient(
       point.x,
@@ -384,32 +437,37 @@ export function useRecipeMap() {
       point.y,
       scaledRadius,
     );
-    gradient.addColorStop(0, hexToRgba(color, alpha + 0.12));
-    gradient.addColorStop(0.6, hexToRgba(color, alpha));
-    gradient.addColorStop(1, hexToRgba(color, 0));
+    gradient.addColorStop(0, hexToRgba(anchor.color, alpha + 0.12));
+    gradient.addColorStop(0.6, hexToRgba(anchor.color, alpha));
+    gradient.addColorStop(1, hexToRgba(anchor.color, 0));
 
     ctx.fillStyle = gradient;
     ctx.beginPath();
     ctx.arc(point.x, point.y, scaledRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    if (!label || fontSize <= 0) {
+    if (fontSize <= 0) {
       return;
     }
 
-    ctx.fillStyle = hexToRgba("#000000", 0.55);
+    ctx.fillStyle = hexToRgba("#000000", 0.58);
     ctx.font = `600 ${fontSize}px Inter, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, point.x, point.y);
+    ctx.fillText(anchor.label, point.x, point.y);
 
-    const labelWidth = ctx.measureText(label).width;
+    if (!pushHitArea) {
+      return;
+    }
+
+    const labelWidth = ctx.measureText(anchor.label).width;
     const paddingX = Math.max(6, fontSize * 0.24);
     const paddingY = Math.max(5, fontSize * 0.26);
 
-    clusterLabelHitAreas.push({
-      label,
-      center,
+    anchorLabelHitAreas.push({
+      anchorId: anchor.id,
+      label: anchor.label,
+      center: anchor.center,
       targetZoom,
       left: point.x - labelWidth / 2 - paddingX,
       right: point.x + labelWidth / 2 + paddingX,
@@ -419,102 +477,38 @@ export function useRecipeMap() {
   }
 
   function drawLabels(): void {
-    clusterLabelHitAreas.length = 0;
+    anchorLabelHitAreas.length = 0;
     const level = zoomLevel.value;
+    const anchorSet = selectedAnchorSet.value;
 
-    if (level === "big") {
-      for (const big of bigClusters) {
-        drawClusterArea(
-          big.center,
-          big.radius,
-          big.color,
-          big.name,
-          0.15,
-          34,
-          DETAIL_ZOOM_THRESHOLD.big,
-        );
-      }
+    if (!anchorSet) {
       return;
     }
 
-    if (level === "mid") {
-      for (const big of bigClusters) {
-        drawClusterArea(
-          big.center,
-          big.radius,
-          big.color,
-          big.name,
-          0.08,
-          26,
-          DETAIL_ZOOM_THRESHOLD.big,
-        );
-        for (const mid of big.mids) {
-          drawClusterArea(
-            mid.center,
-            mid.radius,
-            big.color,
-            mid.name,
-            0.18,
-            18,
-            DETAIL_ZOOM_THRESHOLD.mid,
-          );
-        }
-      }
-      return;
-    }
-
-    for (const big of bigClusters) {
-      drawClusterArea(big.center, big.radius, big.color, "", 0.05, 0);
-      for (const mid of big.mids) {
-        drawClusterArea(
-          mid.center,
-          mid.radius,
-          big.color,
-          mid.name,
-          0.12,
-          16,
-          DETAIL_ZOOM_THRESHOLD.mid,
-        );
-      }
-    }
-
-    const groups = new Map<string, { x: number; y: number; count: number; color: string }>();
-    for (const recipe of recipes) {
-      const group = groups.get(recipe.small);
-      if (group) {
-        group.x += recipe.x;
-        group.y += recipe.y;
-        group.count += 1;
-        continue;
-      }
-
-      groups.set(recipe.small, {
-        x: recipe.x,
-        y: recipe.y,
-        count: 1,
-        color: recipe.color,
+    if (level === "overview") {
+      anchorSet.anchors.forEach((anchor) => {
+        drawAnchorArea(anchor, 0.2, 32, DETAIL_ZOOM_THRESHOLD.overview);
       });
+      return;
     }
 
-    for (const [name, group] of groups.entries()) {
-      const center = { x: group.x / group.count, y: group.y / group.count };
-      drawClusterArea(
-        center,
-        70,
-        group.color,
-        name,
-        level === "small" ? 0.16 : 0.08,
-        level === "small" ? 14 : 12,
-        DETAIL_ZOOM_THRESHOLD.small,
-      );
+    if (level === "anchor") {
+      anchorSet.anchors.forEach((anchor) => {
+        drawAnchorArea(anchor, 0.14, 22, DETAIL_ZOOM_THRESHOLD.anchor);
+      });
+      return;
     }
+
+    anchorSet.anchors.forEach((anchor) => {
+      drawAnchorArea(anchor, 0.08, 14, DETAIL_ZOOM_THRESHOLD.recipe, false);
+    });
   }
 
-  function findClusterLabelHitArea(clientX: number, clientY: number): ClusterLabelHitArea | null {
+  function findAnchorLabelHitArea(clientX: number, clientY: number): AnchorLabelHitArea | null {
     const point = getCanvasPoint(clientX, clientY);
 
-    for (let index = clusterLabelHitAreas.length - 1; index >= 0; index -= 1) {
-      const area = clusterLabelHitAreas[index];
+    for (let index = anchorLabelHitAreas.length - 1; index >= 0; index -= 1) {
+      const area = anchorLabelHitAreas[index];
       if (!area) {
         continue;
       }
@@ -532,13 +526,13 @@ export function useRecipeMap() {
     return null;
   }
 
-  function zoomToClusterLabel(area: ClusterLabelHitArea): void {
+  function zoomToAnchorLabel(area: AnchorLabelHitArea): void {
     const targetZoom = Math.max(zoom.value, area.targetZoom);
     animateTo(area.center.x, area.center.y, targetZoom);
     showToast(`${area.label} を詳細表示`);
   }
 
-  function getVisibleRecipes(): Recipe[] {
+  function getVisibleRecipes(): PositionedRecipe[] {
     if (!mainCanvas) {
       return [];
     }
@@ -547,7 +541,7 @@ export function useRecipeMap() {
     const topLeft = screenToWorld(-pad, -pad);
     const bottomRight = screenToWorld(mainCanvas.clientWidth + pad, mainCanvas.clientHeight + pad);
 
-    return recipes.filter(
+    return positionedRecipes.value.filter(
       (recipe) =>
         recipe.x >= topLeft.x &&
         recipe.x <= bottomRight.x &&
@@ -556,8 +550,25 @@ export function useRecipeMap() {
     );
   }
 
+  function getPinOpacity(): number {
+    if (zoom.value <= PIN_FADE_START_ZOOM) {
+      return 0;
+    }
+
+    if (zoom.value >= PIN_FADE_FULL_ZOOM) {
+      return 1;
+    }
+
+    return (zoom.value - PIN_FADE_START_ZOOM) / (PIN_FADE_FULL_ZOOM - PIN_FADE_START_ZOOM);
+  }
+
   function drawPins(): void {
-    if (!ctx || zoomLevel.value !== "recipe") {
+    if (!ctx) {
+      return;
+    }
+
+    const pinOpacity = getPinOpacity();
+    if (pinOpacity <= 0) {
       return;
     }
 
@@ -567,6 +578,11 @@ export function useRecipeMap() {
       const hovered = recipe.id === hoveredId.value;
       const selected = recipe.id === selectedId.value;
       const pinSize = selected ? 11 : hovered ? 9 : 8;
+      const opacityBoost = selected ? 1 : hovered ? 0.96 : 0.9;
+      const finalOpacity = Math.min(1, pinOpacity * opacityBoost);
+
+      ctx.save();
+      ctx.globalAlpha = finalOpacity;
 
       ctx.beginPath();
       ctx.fillStyle = selected ? "#111" : recipe.color;
@@ -597,6 +613,7 @@ export function useRecipeMap() {
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(recipe.name, point.x + 12, point.y - 6);
+      ctx.restore();
     }
   }
 
@@ -605,7 +622,7 @@ export function useRecipeMap() {
       return;
     }
 
-    const recipe = recipeById.get(selectedId.value);
+    const recipe = recipeById.value.get(selectedId.value);
     if (!recipe) {
       return;
     }
@@ -614,7 +631,7 @@ export function useRecipeMap() {
     const phase = import.meta.client ? window.performance.now() / 900 : 0;
     const radius = 16 + ((Math.sin(phase * Math.PI * 2) + 1) / 2) * 8;
 
-    ctx.strokeStyle = hexToRgba(recipe.color, 0.4);
+    ctx.strokeStyle = hexToRgba(recipe.color, 0.42);
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
@@ -653,17 +670,17 @@ export function useRecipeMap() {
       return;
     }
 
-    const recipe = recipeById.get(hoveredId.value);
+    const recipe = recipeById.value.get(hoveredId.value);
     if (!recipe || !mainCanvas) {
       return;
     }
 
     const point = worldToScreen(recipe.x, recipe.y);
-    const x = Math.min(mainCanvas.clientWidth - 210, point.x + 16);
+    const x = Math.min(mainCanvas.clientWidth - 230, point.x + 16);
     const y = Math.max(12, point.y - 72);
 
     ctx.fillStyle = "rgba(255,255,255,0.96)";
-    roundRect(ctx, x, y, 190, 60, 12, true, false);
+    roundRect(ctx, x, y, 210, 62, 12, true, false);
 
     ctx.fillStyle = "#111";
     ctx.font = "600 14px Inter, sans-serif";
@@ -671,9 +688,10 @@ export function useRecipeMap() {
     ctx.textBaseline = "top";
     ctx.fillText(recipe.name, x + 12, y + 10);
 
+    const topScore = Math.round((recipe.similarities[0]?.score ?? 0) * 100);
     ctx.fillStyle = "#666";
     ctx.font = "12px Inter, sans-serif";
-    ctx.fillText(`${recipe.big} / ${recipe.mid.replace("近傍", "")}`, x + 12, y + 32);
+    ctx.fillText(`${recipe.dominantAnchorLabel} 類似 ${topScore}%`, x + 12, y + 32);
   }
 
   function getCanvasPoint(clientX: number, clientY: number): Coordinates {
@@ -710,7 +728,7 @@ export function useRecipeMap() {
     hoveredId.value = nearest;
   }
 
-  function openDetail(recipe: Recipe): void {
+  function openDetail(recipe: PositionedRecipe): void {
     selectedId.value = recipe.id;
     backTarget.value = {
       x: recipe.x,
@@ -728,6 +746,11 @@ export function useRecipeMap() {
       return;
     }
 
+    const anchorSet = selectedAnchorSet.value;
+    if (!anchorSet) {
+      return;
+    }
+
     miniCtx.clearRect(0, 0, minimapCanvas.clientWidth, minimapCanvas.clientHeight);
     miniCtx.fillStyle = "rgba(255,255,255,0.65)";
     miniCtx.fillRect(0, 0, minimapCanvas.clientWidth, minimapCanvas.clientHeight);
@@ -735,24 +758,24 @@ export function useRecipeMap() {
     const scaleX = minimapCanvas.clientWidth / WORLD.width;
     const scaleY = minimapCanvas.clientHeight / WORLD.height;
 
-    for (const big of bigClusters) {
-      const x = big.center.x * scaleX;
-      const y = big.center.y * scaleY;
-      const radius = big.radius * scaleX;
+    for (const anchor of anchorSet.anchors) {
+      const x = anchor.center.x * scaleX;
+      const y = anchor.center.y * scaleY;
+      const radius = anchor.radius * scaleX;
 
       const gradient = miniCtx.createRadialGradient(x, y, radius * 0.1, x, y, radius);
-      gradient.addColorStop(0, hexToRgba(big.color, 0.36));
-      gradient.addColorStop(1, hexToRgba(big.color, 0));
+      gradient.addColorStop(0, hexToRgba(anchor.color, 0.34));
+      gradient.addColorStop(1, hexToRgba(anchor.color, 0));
 
       miniCtx.fillStyle = gradient;
       miniCtx.beginPath();
       miniCtx.arc(x, y, radius, 0, Math.PI * 2);
       miniCtx.fill();
 
-      miniCtx.fillStyle = hexToRgba("#000", 0.55);
+      miniCtx.fillStyle = hexToRgba("#000", 0.56);
       miniCtx.font = "11px Inter";
       miniCtx.textAlign = "center";
-      miniCtx.fillText(big.name.replace("圏", ""), x, y);
+      miniCtx.fillText(anchor.label, x, y);
     }
 
     const halfW = mainCanvas.clientWidth / (2 * zoom.value);
@@ -771,31 +794,34 @@ export function useRecipeMap() {
   function renderCompass(): void {
     const context = compassCtx;
     const canvas = compassCanvas;
+    const anchorSet = selectedAnchorSet.value;
 
-    if (!context || !canvas) {
+    if (!context || !canvas || !anchorSet) {
       return;
     }
 
     context.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
 
-    const categories = compassMode.value === "role" ? roleCategories : tasteCategories;
-    const colorMap = compassMode.value === "role" ? roleColors : tasteColors;
+    const anchors = anchorSet.anchors;
+    if (anchors.length === 0) {
+      return;
+    }
 
     const centerX = canvas.clientWidth / 2;
     const centerY = canvas.clientHeight / 2;
     const innerRadius = 34;
     const outerRadius = 95;
-    const maxDistance = 320;
+    const maxDistance = 340;
 
     const bins: Array<Record<string, number>> = Array.from({ length: 8 }, () => {
       const bin: Record<string, number> = {};
-      categories.forEach((category) => {
-        bin[category] = 0;
+      anchors.forEach((anchor) => {
+        bin[anchor.id] = 0;
       });
       return bin;
     });
 
-    recipes.forEach((recipe) => {
+    positionedRecipes.value.forEach((recipe) => {
       const deltaX = recipe.x - viewX.value;
       const deltaY = recipe.y - viewY.value;
       const distance = Math.hypot(deltaX, deltaY);
@@ -805,19 +831,13 @@ export function useRecipeMap() {
 
       const angle = (Math.atan2(deltaY, deltaX) + Math.PI * 2) % (Math.PI * 2);
       const sector = Math.floor(angle / (Math.PI / 4)) % 8;
-
       const bin = bins[sector];
       if (!bin) {
         return;
       }
 
-      if (compassMode.value === "role") {
-        bin[recipe.role] = (bin[recipe.role] ?? 0) + 1;
-        return;
-      }
-
-      recipe.tastes.forEach((taste) => {
-        bin[taste] = (bin[taste] ?? 0) + 1;
+      recipe.similarities.slice(0, 3).forEach((similarity) => {
+        bin[similarity.anchorId] = (bin[similarity.anchorId] ?? 0) + similarity.score;
       });
     });
 
@@ -829,16 +849,19 @@ export function useRecipeMap() {
       const end = -Math.PI / 2 + ((sector + 1) * Math.PI) / 4 - 0.05;
       let currentRadius = innerRadius;
 
-      categories.forEach((category) => {
-        const value = bins[sector]?.[category] ?? 0;
+      anchors.forEach((anchor) => {
+        const value = bins[sector]?.[anchor.id] ?? 0;
         if (!value) {
           return;
         }
 
         const thickness = (value / maxTotal) * (outerRadius - innerRadius);
+        if (thickness <= 0) {
+          return;
+        }
 
         context.beginPath();
-        context.fillStyle = colorMap[category] ?? "#999";
+        context.fillStyle = anchor.color;
         context.arc(centerX, centerY, currentRadius + thickness, start, end);
         context.arc(centerX, centerY, currentRadius, end, start, true);
         context.closePath();
@@ -944,15 +967,15 @@ export function useRecipeMap() {
     dragState.active = false;
 
     if (!wasDrag) {
-      const clusterHitArea = findClusterLabelHitArea(event.clientX, event.clientY);
-      if (clusterHitArea) {
-        zoomToClusterLabel(clusterHitArea);
+      const anchorHitArea = findAnchorLabelHitArea(event.clientX, event.clientY);
+      if (anchorHitArea) {
+        zoomToAnchorLabel(anchorHitArea);
         return;
       }
 
       updateHover(event.clientX, event.clientY);
       if (hoveredId.value != null) {
-        const recipe = recipeById.get(hoveredId.value);
+        const recipe = recipeById.value.get(hoveredId.value);
         if (recipe) {
           openDetail(recipe);
           animateTo(recipe.x, recipe.y, Math.max(zoom.value, 2.25));
@@ -1012,7 +1035,7 @@ export function useRecipeMap() {
       return;
     }
 
-    const found = recipes.find((recipe) => recipe.name.includes(query));
+    const found = positionedRecipes.value.find((recipe) => recipe.name.includes(query));
     if (!found) {
       showToast("一致するレシピが見つかりません");
       return;
@@ -1022,15 +1045,39 @@ export function useRecipeMap() {
     animateTo(found.x, found.y, 2.3);
   }
 
-  watch(compassMode, () => {
-    render();
-  });
+  watch(
+    selectedAnchorSet,
+    (next, previous) => {
+      if (!next) {
+        return;
+      }
+
+      refreshLayout();
+
+      if (previous && previous.id !== next.id) {
+        hoveredId.value = null;
+        selectedId.value = null;
+        backTarget.value = null;
+        const center = getAnchorSetCenter(next);
+        animateTo(center.x, center.y, 1.15);
+        showToast(`${next.label} に切替`);
+      } else if (!previous) {
+        const center = getAnchorSetCenter(next);
+        viewX.value = center.x;
+        viewY.value = center.y;
+      }
+
+      render();
+    },
+    { immediate: true },
+  );
 
   return {
     breadcrumbsValue,
     breadcrumbsHint,
     searchText,
-    compassMode,
+    selectedAnchorSetId,
+    anchorSetOptions,
     selectedRecipe,
     backButtonTitle,
     isBackDisabled,

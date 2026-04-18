@@ -15,7 +15,8 @@ const {
   breadcrumbsValue,
   breadcrumbsHint,
   searchText,
-  compassMode,
+  selectedAnchorSetId,
+  anchorSetOptions,
   selectedRecipe,
   backButtonTitle,
   isBackDisabled,
@@ -79,9 +80,10 @@ onUnmounted(() => {
     <div class="panel compassPanel">
       <div class="compassHeader">
         <div class="title">Compass / Nearby Distribution</div>
-        <select v-model="compassMode" class="compassSelect">
-          <option value="role">料理の役割コンパス</option>
-          <option value="taste">味コンパス</option>
+        <select v-model="selectedAnchorSetId" class="compassSelect">
+          <option v-for="option in anchorSetOptions" :key="option.id" :value="option.id">
+            {{ option.label }}
+          </option>
         </select>
       </div>
       <canvas ref="compassCanvasRef" class="compass" />
@@ -91,7 +93,7 @@ onUnmounted(() => {
           <span>{{ item.label }}</span>
         </div>
       </div>
-      <div class="hint">現在地の周辺にあるノードを8方向に集計しています</div>
+      <div class="hint">現在地周辺のレシピを、選択アンカーセットの寄り方で8方向集計しています</div>
     </div>
 
     <ToastMessage :text="toastText" :visible="toastVisible" />
