@@ -1,53 +1,47 @@
-export interface Point {
-  x: number;
-  y: number;
-}
-
 export interface RecipeContent {
   id: number;
   name: string;
   description: string;
   ingredients: string[];
   steps: string[];
+  instructions: string[];
   time: string;
-  difficulty: string;
+  difficulty: "やさしい" | "ふつう" | "むずかしい";
 }
 
-export interface AnchorRecipe {
-  description: string;
-  ingredients: string[];
-  steps: string[];
+export interface SimilarityBreakdown {
+  ingredients: number;
+  steps: number;
+  tags: number;
+  time: number;
 }
 
-export interface Anchor {
-  id: string;
-  label: string;
-  color: string;
-  center: Point;
-  radius: number;
-  recipe: AnchorRecipe;
+export interface SimilarityWeights {
+  ingredients: number;
+  steps: number;
+  tags: number;
+  time: number;
 }
 
-export interface AnchorSet {
-  id: string;
-  label: string;
-  anchors: Anchor[];
+export interface SimilarityWeightInputs {
+  ingredients: number;
+  steps: number;
+  tags: number;
+  time: number;
 }
 
-export interface AnchorSimilarity {
-  anchorId: string;
-  anchorLabel: string;
-  color: string;
+export interface RecipeSimilarity {
+  recipeId: number;
+  recipeName: string;
   score: number;
+  breakdown: SimilarityBreakdown;
 }
 
 export interface PositionedRecipe extends RecipeContent {
   x: number;
   y: number;
   color: string;
-  dominantAnchorId: string;
-  dominantAnchorLabel: string;
-  similarities: AnchorSimilarity[];
+  similarities: RecipeSimilarity[];
 }
 
 export interface BackTarget {
@@ -55,9 +49,4 @@ export interface BackTarget {
   y: number;
   name: string;
   zoom: number;
-}
-
-export interface LegendItem {
-  label: string;
-  color: string;
 }

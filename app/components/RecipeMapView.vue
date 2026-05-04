@@ -1,26 +1,25 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 
-import BreadcrumbsPanel from "~/components/recipe-map/BreadcrumbsPanel.vue";
 import DetailPanel from "~/components/recipe-map/DetailPanel.vue";
+import RecipeDetailModal from "~/components/recipe-map/RecipeDetailModal.vue";
 import ToastMessage from "~/components/recipe-map/ToastMessage.vue";
 import ToolbarPanel from "~/components/recipe-map/ToolbarPanel.vue";
+import WeightPanel from "~/components/recipe-map/WeightPanel.vue";
 import { useRecipeMap } from "~/composables/useRecipeMap";
 
 const mainCanvasRef = ref<HTMLCanvasElement | null>(null);
 const minimapCanvasRef = ref<HTMLCanvasElement | null>(null);
-const compassCanvasRef = ref<HTMLCanvasElement | null>(null);
+const isRecipeModalOpen = ref(false);
 
 const {
-  breadcrumbsValue,
-  breadcrumbsHint,
   searchText,
-  selectedAnchorSetId,
-  anchorSetOptions,
+  weightInputs,
+  showWeightPanel,
+  normalizedWeights,
   selectedRecipe,
   backButtonTitle,
   isBackDisabled,
-  legendItems,
   toastText,
   toastVisible,
   mountCanvases,
@@ -33,10 +32,32 @@ const {
   handleMinimapClick,
   goBackToTarget,
   searchAndMove,
+  updateWeightInput,
+  setBalancedWeights,
+  resetWeightInputs,
+  toggleWeightPanel,
+  closeDetail,
 } = useRecipeMap();
 
+function openRecipeModal(): void {
+  if (!selectedRecipe.value) {
+    return;
+  }
+  isRecipeModalOpen.value = true;
+}
+
+function closeRecipeModal(): void {
+  isRecipeModalOpen.value = false;
+}
+
+watch(selectedRecipe, (recipe) => {
+  if (!recipe) {
+    isRecipeModalOpen.value = false;
+  }
+});
+
 onMounted(() => {
-  mountCanvases(mainCanvasRef.value, minimapCanvasRef.value, compassCanvasRef.value);
+  mountCanvases(mainCanvasRef.value, minimapCanvasRef.value);
   window.addEventListener("mousemove", handleWindowMouseMove);
   window.addEventListener("mouseup", handleWindowMouseUp);
   window.addEventListener("resize", resize);
@@ -59,41 +80,37 @@ onUnmounted(() => {
       @wheel="handleMainWheel"
     />
 
-    <BreadcrumbsPanel :value="breadcrumbsValue" :hint="breadcrumbsHint" />
-
     <ToolbarPanel
       v-model="searchText"
       :back-disabled="isBackDisabled"
       :back-title="backButtonTitle"
+      :weight-panel-open="showWeightPanel"
       @search="searchAndMove"
       @back="goBackToTarget"
+      @toggle-weight="toggleWeightPanel"
     />
 
-    <DetailPanel :recipe="selectedRecipe" />
+    <WeightPanel
+      v-if="showWeightPanel"
+      :inputs="weightInputs"
+      :normalized="normalizedWeights"
+      @update="({ key, value }) => updateWeightInput(key, value)"
+      @balanced="setBalancedWeights"
+      @reset="resetWeightInputs"
+    />
+
+    <DetailPanel :recipe="selectedRecipe" @close="closeDetail" @open-modal="openRecipeModal" />
+
+    <RecipeDetailModal
+      :recipe="selectedRecipe"
+      :visible="isRecipeModalOpen"
+      @close="closeRecipeModal"
+    />
 
     <div class="panel minimapPanel">
       <div class="title">Mini Map</div>
       <canvas ref="minimapCanvasRef" class="minimap" @click="handleMinimapClick" />
       <div class="hint">クリックでその位置へ移動</div>
-    </div>
-
-    <div class="panel compassPanel">
-      <div class="compassHeader">
-        <div class="title">Compass / Nearby Distribution</div>
-        <select v-model="selectedAnchorSetId" class="compassSelect">
-          <option v-for="option in anchorSetOptions" :key="option.id" :value="option.id">
-            {{ option.label }}
-          </option>
-        </select>
-      </div>
-      <canvas ref="compassCanvasRef" class="compass" />
-      <div class="legend">
-        <div v-for="item in legendItems" :key="item.label" class="legendItem">
-          <span class="swatch" :style="{ background: item.color }" />
-          <span>{{ item.label }}</span>
-        </div>
-      </div>
-      <div class="hint">現在地周辺のレシピを、選択アンカーセットの寄り方で8方向集計しています</div>
     </div>
 
     <ToastMessage :text="toastText" :visible="toastVisible" />
@@ -108,12 +125,12 @@ onUnmounted(() => {
 }
 
 .recipeMapRoot {
-  --bg: #f6f4ef;
-  --panel: rgba(255, 255, 255, 0.9);
-  --panel-border: rgba(0, 0, 0, 0.08);
-  --text: #1b1b1b;
-  --muted: #6b6b6b;
-  --shadow: 0 12px 36px rgba(0, 0, 0, 0.1);
+  --bg: #f6f2e6;
+  --panel: rgba(255, 255, 255, 0.89);
+  --panel-border: rgba(58, 45, 26, 0.16);
+  --text: #1f1f1f;
+  --muted: #645b4e;
+  --shadow: 0 12px 36px rgba(52, 41, 26, 0.14);
 
   position: relative;
   width: 100%;
@@ -121,14 +138,7 @@ onUnmounted(() => {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font-family:
-    Inter,
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  font-family: "Avenir Next", "Hiragino Sans", "Yu Gothic", sans-serif;
 }
 
 .mainCanvas {
@@ -160,36 +170,8 @@ onUnmounted(() => {
   width: 100%;
   height: 170px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.72);
   cursor: pointer;
-}
-
-.compassPanel {
-  right: 18px;
-  bottom: 18px;
-  width: 320px;
-  padding: 12px;
-}
-
-.compassHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.compass {
-  width: 100%;
-  height: 240px;
-}
-
-.compassSelect {
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 12px;
-  background: #fff;
-  padding: 10px 12px;
-  color: var(--text);
-  font: inherit;
 }
 
 .title {
@@ -200,36 +182,9 @@ onUnmounted(() => {
   text-transform: uppercase;
 }
 
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-top: 8px;
-}
-
-.legendItem {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #444;
-  font-size: 12px;
-}
-
-.swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
 .hint {
   margin-top: 8px;
   color: var(--muted);
   font-size: 12px;
-}
-
-@media (max-width: 980px) {
-  .compassPanel {
-    width: 290px;
-  }
 }
 </style>
